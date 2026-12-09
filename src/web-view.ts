@@ -65,12 +65,17 @@ export function createWebView({ graph, noun, onTap, describe }: Options) {
   function showPath(nodes: Node[]) {
     path = nodes;
     pathNodes = new Set(nodes);
-    pathLinks = new Set(
-      graph.links.filter(({ source, target }) => {
-        const i = nodes.indexOf(source);
-        return i >= 0 && (nodes[i - 1] === target || nodes[i + 1] === target);
-      }),
-    );
+
+    // a node can be on the path twice, so look at each step, not at the first place of a node
+    const steps = new Map<Node, Set<Node>>();
+
+    nodes.forEach((node, i) => {
+      for (const other of [nodes[i - 1], nodes[i + 1]]) {
+        if (other) (steps.get(node) ?? steps.set(node, new Set()).get(node)!).add(other);
+      }
+    });
+
+    pathLinks = new Set(graph.links.filter(({ source, target }) => steps.get(source)?.has(target)));
     traced = 0;
     pathVersion++;
     if (nodes.length) fit(nodes);

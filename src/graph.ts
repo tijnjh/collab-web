@@ -138,24 +138,110 @@ export class Graph {
     this.physics.commit(energy);
   }
 
-  // the fewest hops from one node to another, both ends included. undefined when the web does not connect them yet
-  pathBetween(from: Node, to: Node) {
-    const cameFrom = new Map<Node, Node | undefined>([[from, undefined]]);
+  // the fewest hops from one node to another, both ends included. undefined when the web does not connect them yet.
+  // via nodes have to be somewhere on the path in any order, avoid nodes nowhere at all
+  pathBetween(
+    from: Node,
+    to: Node,
+    { via = [], avoid = [] }: { via?: Node[]; avoid?: Node[] } = {},
+  ) {
+    const blocked = new Set(avoid);
+
+    // an end already counts as passed through. the order of the rest is picked by the table below,
+    // so cap their count before the subset table gets too big for a field update
+    const stops = [...new Set(via)].filter((node) => node !== from && node !== to);
+    if (stops.length > maxStops) return;
+
+    const start = this.walk(from, blocked);
+    if (!stops.length) return pathTo(start.parent, from, to);
+
+    // one search per possible leg start, so the best order of the via nodes is cheap to pick
+    const searches = [start, ...stops.map((stop) => this.walk(stop, blocked))];
+    const terminals = [from, ...stops, to];
+    const last = stops.length + 1;
+    const full = (1 << stops.length) - 1;
+    const distance = (a: number, b: number) => searches[a].distance.get(terminals[b]) ?? Infinity;
+
+    // dp[mask][i] is the fewest hops from the start to via i, having passed the via nodes in mask
+    const dp = Array.from({ length: full + 1 }, () => new Array<number>(stops.length).fill(Infinity));
+    const previous = Array.from({ length: full + 1 }, () => new Array<number>(stops.length).fill(-1));
+
+    for (let i = 0; i < stops.length; i++) dp[1 << i][i] = distance(0, i + 1);
+
+    for (let mask = 1; mask <= full; mask++) {
+      for (let i = 0; i < stops.length; i++) {
+        if (!(mask & (1 << i)) || dp[mask][i] === Infinity) continue;
+
+        for (let j = 0; j < stops.length; j++) {
+          if (mask & (1 << j)) continue;
+
+          const next = mask | (1 << j);
+          const candidate = dp[mask][i] + distance(i + 1, j + 1);
+          if (candidate >= dp[next][j]) continue;
+
+          dp[next][j] = candidate;
+          previous[next][j] = i;
+        }
+      }
+    }
+
+    let best = Infinity;
+    let lastStop = -1;
+
+    for (let i = 0; i < stops.length; i++) {
+      const candidate = dp[full][i] + distance(i + 1, last);
+      if (candidate >= best) continue;
+
+      best = candidate;
+      lastStop = i;
+    }
+
+    if (lastStop < 0) return;
+
+    // walk the table backwards to the order the via nodes are visited in
+    const order: number[] = [];
+    let mask = full;
+
+    while (mask) {
+      order.unshift(lastStop);
+      const prev = previous[mask][lastStop];
+      mask ^= 1 << lastStop;
+      lastStop = prev;
+    }
+
+    // then stitch the shortest path for each leg together
+    const route = [0, ...order.map((stop) => stop + 1), last];
+    const path: Node[] = [];
+
+    for (let i = 0; i < route.length - 1; i++) {
+      const leg = pathTo(searches[route[i]].parent, terminals[route[i]], terminals[route[i + 1]]);
+      if (!leg) return;
+
+      path.push(...(path.at(-1) === leg[0] ? leg.slice(1) : leg));
+    }
+
+    return path;
+  }
+
+  // breadth first from one node, through everything not avoided
+  private walk(from: Node, blocked: Set<Node>) {
+    const parent = new Map<Node, Node | undefined>([[from, undefined]]);
+    const distance = new Map<Node, number>([[from, 0]]);
     const queue = [from];
 
-    for (let i = 0; i < queue.length && !cameFrom.has(to); i++) {
-      for (const next of this.neighbors.get(queue[i])!) {
-        if (cameFrom.has(next)) continue;
-        cameFrom.set(next, queue[i]);
+    for (let i = 0; i < queue.length; i++) {
+      const node = queue[i];
+
+      for (const next of this.neighbors.get(node)!) {
+        if (blocked.has(next) || parent.has(next)) continue;
+
+        parent.set(next, node);
+        distance.set(next, distance.get(node)! + 1);
         queue.push(next);
       }
     }
 
-    if (!cameFrom.has(to)) return undefined;
-
-    const path = [to];
-    while (path[0] !== from) path.unshift(cameFrom.get(path[0])!);
-    return path;
+    return { parent, distance };
   }
 
   private paint(node: Node) {
@@ -168,6 +254,17 @@ export class Graph {
   }
 }
 
+
+// follows parent pointers back from the end to the start
+function pathTo(parent: Map<Node, Node | undefined>, from: Node, to: Node) {
+  if (!parent.has(to)) return;
+
+  const path = [to];
+  while (path[0] !== from) path.unshift(parent.get(path[0])!);
+  return path;
+}
+
+export const maxStops = 16;
 
 export function targetRadius(node: Node, graph: Graph) {
   const degree = graph.degree(node);
